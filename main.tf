@@ -1,41 +1,130 @@
 provider "aws" {
-  region = var.region
+  region = "eu-west-3"
 }
 
-#variable avail_zone{}
 
-variable "region" {
-  type = string
-  description = "The AWS region to deploy to"
-}
+variable "vpc_cidr_block" {}
+variable "subnet_cidr_block" {}
+variable "avail_zone" {}
+variable "env_prefix" {}
+variable "my_ip" {}
+variable "instance_type" {}
+variable "public_key_location" {}
 
-variable "subnet_region" {
-  type = string
-  description = "The AWS subnet region"
-}
-
-resource "aws_vpc" "development-vpc" {
- cidr_block = "10.0.0.0/16"
+resource "aws_vpc" "myapp-vpc" {
+ cidr_block = var.vpc_cidr_block
  tags = {
-   Name: "development"
+   Name: "${var.env_prefix}-vpc"
  }
 }
 
-resource "aws_subnet" "dev-subnet-1" {
-  vpc_id = aws_vpc.development-vpc.id
-  cidr_block = "10.0.10.0/24"
-  availability_zone = var.subnet_region
+resource "aws_subnet" "myapp-subnet-1" {
+  vpc_id = aws_vpc.myapp-vpc.id
+  cidr_block = var.subnet_cidr_block 
+  availability_zone = var.avail_zone
   tags = {
-    Name: "subnet-1-dev"
+    Name: "${var.env_prefix}-subnet-1"
   }
 }
 
-output "dev-vpc-id" {
-  description = "The ID of the VPC we just created"
-  value = aws_vpc.development-vpc.id
+
+resource "aws_internet_gateway" "myapp-igw" {
+  vpc_id = aws_vpc.myapp-vpc.id
+  tags = {
+    Name = "${var.env_prefix}-igw"
+  }
 }
 
-output "dev-subnet-id" {
-  description = "The ID of the Subnet we just created"
-  value = aws_subnet.dev-subnet-1.id
+/*resource "aws_route_table_association" "a-rtb-subnet" {
+  subnet_id = aws_subnet.myapp-subnet-1.id
+  route_table_id = aws_route_table.myapp-route-table.id
+}*/
+
+resource "aws_default_route_table" "main-rtb" {
+  default_route_table_id = aws_vpc.myapp-vpc.default_route_table_id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.myapp-igw.id
+  }
+  tags = {
+    Name = "${var.env_prefix}-main-rtb"
+  }
+}
+
+resource "aws_security_group" "myapp-sg" {
+  name = "myapp-sg"
+  vpc_id = aws_vpc.myapp-vpc.id
+
+  ingress {
+    from_port = 22
+    to_port = 22
+    protocol = "TCP"
+    cidr_blocks = [var.my_ip]
+  }
+
+  ingress {
+    from_port = 8080
+    to_port = 8080
+    protocol = "TCP"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port = 0
+    to_port = 0
+    protocol = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+    prefix_list_ids = []
+  }
+
+  tags = {
+    Name = "${var.env_prefix}-sg"
+  }
+}
+
+data "aws_ami" "latest-amazon-linux-image" {
+  most_recent = true
+  owners = ["amazon"]
+  filter {
+    name = "name"
+    values = ["al2023-ami-2023.*-x86_64"]
+  }
+  filter {
+    name = "virtualization-type"
+    values = ["hvm"]
+  }
+}
+
+output "aws_ami_id" {
+  value = data.aws_ami.latest-amazon-linux-image.id
+}
+
+output "ec2_public_ip" {
+  value = aws_instance.myapp-server.public_ip
+}
+
+resource "aws_key_pair" "ssh-key" {
+  key_name = "server-key"
+  public_key = file(var.public_key_location)
+}
+
+resource "aws_instance" "myapp-server" {
+   ami = data.aws_ami.latest-amazon-linux-image.id
+   instance_type = var.instance_type
+
+   subnet_id = aws_subnet.myapp-subnet-1.id
+   vpc_security_group_ids = [aws_security_group.myapp-sg.id]
+   availability_zone = var.avail_zone
+
+   associate_public_ip_address = true
+   key_name = aws_key_pair.ssh-key.key_name
+
+   user_data = file("entry-script.sh")
+
+   user_data_replace_on_change = true
+
+   tags = {
+     Name = "${var.env_prefix}-server"
+   }
+   
 }
